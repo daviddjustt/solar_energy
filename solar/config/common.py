@@ -308,11 +308,10 @@ class Common(Configuration):
             'user_delete': 'solar.users.serializers.CustomUserDeleteSerializer',
         },
         'PERMISSIONS': {
-            'user': ['rest_framework.permissions.IsAuthenticated'],
-            'user_list': ['rest_framework.permissions.IsAdminUser'],
-            'user_delete': ['rest_framework.permissions.IsAdminUser'],
+            'user': ['solar.users.permissions.CanReadOrEditOwnUser'],
+            'user_list': ['solar.users.permissions.IsAppAdmin'],
+            'user_delete': ['solar.users.permissions.IsAppAdmin'],
             'user_create': ['rest_framework.permissions.AllowAny'],
-            'user_update': ['rest_framework.permissions.IsAuthenticated'],
         },
         'EMAIL': {
             'activation': 'solar.users.email.ActivationEmail',

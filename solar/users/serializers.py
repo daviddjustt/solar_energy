@@ -69,29 +69,61 @@ class UserCreateSerializer(DjoserUserCreateSerializer):
             raise DRFValidationError({"detail": str(e)})
 
 class UserSerializer(DjoserUserSerializer):
-    """Serializer para exibição de usuários, estendendo o do Djoser."""
-    # Adiciona campos customizados para exibição
+    """Serializer de usuário com liberação total de campos para administradores."""
     is_admin = serializers.BooleanField(read_only=True)
+
+    # Campos restritos: apenas administradores podem alterar
+    ADMIN_ONLY_EDITABLE_FIELDS = (
+        'email',
+        'is_active',
+        'is_staff',
+        'cpf',
+        'cnpj',
+        'is_pessoa_juridica',
+        'is_tecnico',
+        'is_externo',
+        'tipos_servico',
+    )
 
     class Meta(DjoserUserSerializer.Meta):
         model = User
-        fields = DjoserUserSerializer.Meta.fields + (
-            'name', 'cnpj', 'celular',
-            'is_admin', 'is_active', 'cpf', 'is_pessoa_juridica', 'cnpj',
-            'is_tecnico', 'is_externo', 'tipos_servico',
+        fields = tuple(dict.fromkeys(
+            DjoserUserSerializer.Meta.fields + (
+                'name', 'celular', 'cpf', 'cnpj', 'is_pessoa_juridica',
+                'is_admin', 'is_active', 'is_staff',
+                'is_tecnico', 'is_externo', 'tipos_servico',
+            )
+        ))
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+
+        is_admin = bool(
+            user
+            and user.is_authenticated
+            and (user.is_superuser or getattr(user, 'is_admin', False))
         )
 
-        def validate_name(self, value):
-            """Sanitizar input do nome"""
-            return escape(value)
-    
-        def validate_celular(self, value):
-            """Validar formato de celular"""
-            import re
-            
-            if not re.match(r'^\+?1?\d{9,15}$', value):
-                raise serializers.ValidationError("Formato de celular inválido")
-            return value
+        # Não-admins (clientes, técnicos, externos) só editam campos comuns (ex.: name, celular)
+        if not is_admin:
+            for field_name in self.ADMIN_ONLY_EDITABLE_FIELDS:
+                if field_name in fields:
+                    fields[field_name].read_only = True
+
+        return fields
+
+    def validate_name(self, value):
+        """Sanitizar input do nome"""
+        return escape(value.strip())
+
+    def validate_celular(self, value):
+        """Normalizar e validar formato de celular"""
+        digits = re.sub(r'\D', '', value)
+        if len(digits) != 11:
+            raise serializers.ValidationError("O celular deve conter 11 dígitos.")
+        return digits
 
 class UserUpdateSerializer(serializers.ModelSerializer):
     """
