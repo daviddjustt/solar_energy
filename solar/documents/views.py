@@ -20,12 +20,13 @@ from django.contrib.auth import get_user_model
 # DRF & Rest imports
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from drf_spectacular.utils import extend_schema, OpenApiParameter, extend_schema_view
 from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, OpenApiParameter, extend_schema_view
 from rest_framework import generics, status, viewsets, permissions
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.views import APIView
+from rest_framework.pagination import PageNumberPagination
 
 from solar.users.models import User
 
@@ -71,6 +72,12 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 STATUS_TODOS = 'todos'
+
+class ProjectPagination(PageNumberPagination):
+    page_size = 10
+    page_size_query_param = 'page_size'
+    max_page_size = 50
+    invalid_page_message = 'Página inválida.'
 
 class ProjectExportExcelView(APIView):
     permission_classes = [IsAuthenticated]
@@ -350,7 +357,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     filter_backends = [DjangoFilterBackend]
     filterset_class = ClientProjectFilter
-    pagination_class = None
+    pagination_class = ProjectPagination
 
     def get_object(self):
         """
