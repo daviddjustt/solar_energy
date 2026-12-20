@@ -13,6 +13,7 @@ from django.shortcuts import get_object_or_404
 from django.http import FileResponse, HttpResponse
 from django.utils.timezone import localtime
 from django.utils import timezone
+from datetime import datetime, time, timedelta
 from django_filters.rest_framework import DjangoFilterBackend
 from django.contrib.auth import get_user_model
 
@@ -68,6 +69,8 @@ from solar.notifications.services import (
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
+
+STATUS_TODOS = 'todos'
 
 class ProjectExportExcelView(APIView):
     permission_classes = [IsAuthenticated]
@@ -303,11 +306,42 @@ class ProjectSpecificProtocolViewSet(viewsets.ModelViewSet):
 class ClientProjectFilter(django_filters.FilterSet):
     # CharFilter com lookup_expr='iexact' ignora maiúsculas/minúsculas 
     # e contorna a validação estrita do ChoiceFilter original
+
     grupo = django_filters.CharFilter(field_name='grupo', lookup_expr='iexact')
+    titular = django_filters.CharFilter(field_name='nomeTitular', lookup_expr='icontains')
+    codigo_cliente = django_filters.CharFilter(field_name='codigoCliente', lookup_expr='icontains')
+    status = django_filters.CharFilter(method='filter_status')
+    data_inicio = django_filters.DateFilter(method='filter_data_inicio')
+    data_fim = django_filters.DateFilter(method='filter_data_fim')
 
     class Meta:
         model = ClientProject
         fields = ['created_by', 'codigoCliente', 'grupo']
+
+    def filter_status(self, queryset, name, value):
+        # CharFilter (e não ChoiceFilter) para não responder 400 com valor desconhecido,
+        # seguindo o padrão já usado em `grupo`.
+        cleaned = (value or '').strip()
+        if not cleaned or cleaned.lower() == STATUS_TODOS:
+            return queryset
+        return queryset.filter(status=cleaned)
+
+    def filter_data_inicio(self, queryset, name, value):
+        if not value:
+            return queryset
+        tz = timezone.get_current_timezone()
+        start = timezone.make_aware(datetime.combine(value, time.min), tz)
+        return queryset.filter(created_at__gte=start)
+
+    def filter_data_fim(self, queryset, name, value):
+        if not value:
+            return queryset
+        tz = timezone.get_current_timezone()
+        end_exclusive = timezone.make_aware(
+            datetime.combine(value + timedelta(days=1), time.min),
+            tz,
+        )
+        return queryset.filter(created_at__lt=end_exclusive)
 
 class ProjectViewSet(viewsets.ModelViewSet):
     queryset = ClientProject.objects.select_related('energisaproject', 'created_by').prefetch_related(
@@ -317,8 +351,6 @@ class ProjectViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_class = ClientProjectFilter
     pagination_class = None
-    
-    filterset_class = ClientProjectFilter
 
     def get_object(self):
         """
@@ -326,7 +358,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         como Energisa e possuir a tabela filha, entrega o EnergisaProject (filho) ao DRF,
         impedindo que o serializer receba apenas a casca do ClientProject (pai).
         """
-        obj = super().get_object()
+        obj =  super().get_object()
         if obj.grupo == 'energisa' and hasattr(obj, 'energisaproject'):
             return obj.energisaproject
         return obj

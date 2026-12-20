@@ -1,20 +1,26 @@
 services:
   postgres:
+    image: postgres:16.4
     environment:
       - POSTGRES_HOST_AUTH_METHOD=trust
-    image: postgres:16.4
     ports:
       - "5432:5432"
+
   web:
     restart: always
-    environment:
-      - DOMAIN=http://localhost:3000
-      - DJANGO_SECRET_KEY=local
     build: ./
+    entrypoint: []
     command: >
       bash -c "python3 wait_for_postgres.py &&
                python3 ./manage.py migrate &&
                python3 ./manage.py runserver 0.0.0.0:8080"
+    environment:
+      - DJANGO_CONFIGURATION=Local
+      - DJANGO_SECRET_KEY=local
+      - DATABASE_URL=postgresql://postgres@postgres:5432/postgres
+      - DOMAIN=localhost:8080
+      - BASE_URL=http://localhost:8080
+      - FRONTEND_URL=http://localhost:3000
     volumes:
       - ./:/code
     ports:
@@ -22,6 +28,7 @@ services:
     depends_on:
       - postgres
       - mailhog
+
   mailhog:
     image: mailhog/mailhog:latest
     restart: always
