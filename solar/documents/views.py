@@ -359,7 +359,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     filter_backends = [DjangoFilterBackend]
     filterset_class = ClientProjectFilter
-    pagination_class = None  # Desabilita paginação global; cada view pode definir a sua própria
+    pagination_class = ProjectPagination  # Desabilita paginação global; cada view pode definir a sua própria
 
     def get_object(self):
         """
