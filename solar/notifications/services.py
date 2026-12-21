@@ -77,9 +77,9 @@ def _rotear_e_salvar_notificacao(projeto=None, service=None, sender=None, public
             group_names = [f'user_notifications_{usuario_alvo.pk}']
             
     elif publico_alvo == 'admins':
-        destinatarios = list(User.objects.filter(is_admin=True))
-        emails_destino = [admin.email for admin in destinatarios if admin.email]
-        group_names = ["Administradores"]
+        destinatarios = list(User.objects.filter(is_admin=True, is_active=True))
+        emails_destino = [a.email for a in destinatarios if a.email]
+        group_names = [f'user_notifications_{a.pk}' for a in destinatarios]
         
     elif publico_alvo == 'externos_tipo':
         if service and service.tipo:
@@ -351,13 +351,18 @@ def _construir_mensagem_notificacao(projeto=None, service=None, evento=None, con
     elif evento == 'novo_projeto_criado':
         publico_alvo = 'admins'
         category = "NOVO_PROJETO"
+        vistoria_label = "Sim" if projeto.vistoria_automatica else "Não"
         title = "Novo Projeto Adicionado"
-        message = f"O projeto {projeto.codigoCliente} ({projeto.nomeTitular}) foi registado no sistema."
+        message = f"O projeto {projeto.codigoCliente} ({projeto.nomeTitular}) foi registado no sistema. Vistoria automática: {vistoria_label}."
         url = f"/admin/projetos/{projeto.pk}/"
         email_data = {
             'subject': f"[SISTEMA] Novo Projeto Registado - {projeto.codigoCliente}",
             'template': 'email/admin/novo_projeto.html',
-            'context': {'projeto': projeto, 'url_painel': url}
+            'context': {
+                'projeto': projeto,
+                'url_painel': url,
+                'vistoria_automatica': vistoria_label,
+            }
         }
         
     elif evento == 'boleto_adicionado':
@@ -433,6 +438,18 @@ def _construir_mensagem_notificacao(projeto=None, service=None, evento=None, con
             'context': {'projeto': projeto, 'url_painel': url}
         }
 
+    elif evento == 'vistoria_automatica_agendada':
+        publico_alvo = 'admins'
+        category = "VISTORIA_AUTOMATICA"
+        title = "Vistoria automática pendente"
+        message = f"O projeto {projeto.codigoCliente} foi aprovado e o cliente optou por vistoria automática. Agende a vistoria."
+        url = f"/admin/projetos/{projeto.pk}/"
+        email_data = {
+            'subject': f"[OPERACIONAL] Vistoria Automática Pendente - {projeto.codigoCliente}",
+            'template': 'email/admin/vistoria_automatica.html',
+            'context': {'projeto': projeto, 'url_painel': url}
+        }
+    
     # --------------------------------------------------------------------------
     # NOVOS EVENTOS: DOCUMENTOS DIRETOS DO USUÁRIO
     # --------------------------------------------------------------------------
@@ -540,6 +557,9 @@ def notify_comprovante_added(projeto, documento, cliente_remetente):
 
 def notify_inspection_requested(projeto, usuario_solicitante):
     _construir_mensagem_notificacao(projeto=projeto, evento='vistoria_solicitada', sender=usuario_solicitante)
+
+def notify_automatic_inspection(projeto):
+    _construir_mensagem_notificacao(projeto=projeto, evento='vistoria_automatica_agendada')
 
 def notify_client_document_uploaded(projeto, documento, cliente_remetente):
     _construir_mensagem_notificacao(projeto=projeto, evento='documento_adicionado', context={'documento': documento}, sender=cliente_remetente)

@@ -8,6 +8,7 @@
     <div style="background-color: #f8f9fa; padding: 15px; border-left: 4px solid #0b2545; margin: 20px 0;">
         <p style="margin: 0 0 5px 0;"><strong>Código do Projeto:</strong> {{ projeto.codigoCliente }}</p>
         <p style="margin: 0 0 5px 0;"><strong>Titular do Projeto:</strong> {{ projeto.nomeTitular }}</p>
+        <p><strong>Vistoria automática:</strong> {{ vistoria_automatica }}</p>
         <p style="margin: 0;"><strong>Cadastrado por:</strong> {{ projeto.created_by.get_full_name|default:projeto.created_by.email }}</p>
     </div>
     

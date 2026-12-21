@@ -196,6 +196,19 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
     def get_voltagem_label(self, obj):
         return obj.voltagem
 
+    def get_fields(self):
+        fields = super().get_fields()
+
+        # Alterado apenas por SolicitarVistoriaView e pelo gatilho automático
+        if 'pedido_vistoria' in fields:
+            fields['pedido_vistoria'].read_only = True
+
+        # Editável na criação (POST); bloqueado após criado (PUT/PATCH)
+        if self.instance is not None and 'vistoria_automatica' in fields:
+            fields['vistoria_automatica'].read_only = True
+
+        return fields
+
     def validate(self, data):
         self.validate_coordinates(data)
         self.validate_cpf_cnpj(data)

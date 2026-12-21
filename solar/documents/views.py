@@ -16,6 +16,7 @@ from django.utils import timezone
 from datetime import datetime, time, timedelta
 from django_filters.rest_framework import DjangoFilterBackend
 from django.contrib.auth import get_user_model
+from django.db import transaction
 
 # DRF & Rest imports
 from rest_framework.permissions import IsAuthenticated
@@ -66,6 +67,7 @@ from solar.notifications.services import (
     notify_inspection_requested,
     notify_new_project_created,
     notify_client_document_uploaded,
+    notify_automatic_inspection,
 )
 
 User = get_user_model()
@@ -447,21 +449,36 @@ class ProjectViewSet(viewsets.ModelViewSet):
          self._check_update_permission()
          return super().partial_update(request, *args, **kwargs)
 
-    def perform_update(self, serializer):
-        instance = self.get_object()
-        old_status = instance.status
-        
-        updated_instance = serializer.save()
-        new_status = updated_instance.status
 
-        if old_status != new_status:
-            ProjectStatusHistory.objects.create(
-                project=updated_instance,
-                changed_by_uuid=str(self.request.user.uuid),
-                old_status=old_status,
-                new_status=new_status
+    def perform_update(self, serializer):
+        with transaction.atomic():
+            locked_instance = ClientProject.objects.select_for_update().get(
+                pk=serializer.instance.pk
             )
-            notify_project_status_changed(updated_instance, old_status, new_status)
+            old_status = locked_instance.status
+            serializer.instance = locked_instance
+
+            updated_instance = serializer.save()
+            new_status = updated_instance.status
+
+            if old_status != new_status:
+                ProjectStatusHistory.objects.create(
+                    project=updated_instance,
+                    changed_by_uuid=str(self.request.user.uuid),
+                    old_status=old_status,
+                    new_status=new_status,
+                )
+                notify_project_status_changed(updated_instance, old_status, new_status)
+
+                if new_status == AndamentoDoProjeto.APROVADO.value:
+                    updated = ClientProject.objects.filter(
+                        pk=updated_instance.pk,
+                        vistoria_automatica=True,
+                        pedido_vistoria=False,
+                    ).update(pedido_vistoria=True)
+                    if updated == 1:
+                        updated_instance.pedido_vistoria = True
+                        notify_automatic_inspection(updated_instance)
 
     @action(detail=True, methods=['get'], url_path='status-history')
     def status_history(self, request, pk=None):
@@ -558,18 +575,37 @@ class SolicitarVistoriaView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, project_id):
-        projeto = get_object_or_404(ClientProject, id=project_id, created_by=request.user)
-
-        try:
-            notify_inspection_requested(projeto, request.user)
-            projeto.pedido_vistoria = True
-            projeto.save()
-            return Response({"message": "Vistoria solicitada com sucesso!"}, status=status.HTTP_200_OK)
-        except Exception as e:
-            return Response(
-                {"error": "Erro ao processar a solicitação de vistoria.", "details": str(e)}, 
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        with transaction.atomic():
+            projeto = get_object_or_404(
+                ClientProject.objects.select_for_update(),
+                id=project_id,
+                created_by=request.user,
             )
+
+            if projeto.vistoria_automatica:
+                return Response(
+                    {"detail": "Este projeto já está com vistoria automática."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if projeto.status != AndamentoDoProjeto.APROVADO.value:
+                return Response(
+                    {"detail": "A vistoria só pode ser solicitada após a aprovação do projeto."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if projeto.pedido_vistoria:
+                return Response(
+                    {"detail": "Vistoria já solicitada."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            projeto.pedido_vistoria = True
+            projeto.save(update_fields=['pedido_vistoria'])
+            notify_inspection_requested(projeto, request.user)
+
+        return Response(
+            {"message": "Vistoria solicitada com sucesso!"},
+            status=status.HTTP_200_OK,
+        )
 
 class AbstractDocumentListViewSet(viewsets.ModelViewSet):
     """
