@@ -14,6 +14,7 @@ from .utils import (
     validate_file_size, validate_file_extension, CONCESSIONARIA_CHOICES
 )
 
+# Modelos de opções
 class AndamentoDoProjeto(models.TextChoices):
     ANALISE_DE_DOCUMENTOS = 'Em análise de documentos'
     EXECUCAO = "Projeto em Execução"
@@ -31,7 +32,12 @@ class AndamentoDoProjeto(models.TextChoices):
                    return status.value
            return None
 
+class FaseInversor(models.TextChoices):
+    MONOFASICO = 'monofasico', 'Monofásico'
+    BIFASICO = 'bifasico', 'Bifásico'
+    TRIFASICO = 'trifasico', 'Trifásico'
 
+# Modelos fixos
 class ClientProject(models.Model):
     codigoCliente = models.CharField(max_length=50, verbose_name="Código único do cliente")
     created_by = models.ForeignKey(
@@ -514,3 +520,88 @@ class EnergisaProject(ClientProject):
 
     def __str__(self):
         return f"Energisa: {super().__str__()}"
+
+# Tabelas de adaptação para modulos e inversores
+
+class ProjetoModulo(BaseModel):
+
+    project = models.ForeignKey(
+        ClientProject,
+        on_delete=models.CASCADE,
+        related_name='modulos',
+    )
+
+    marca = models.CharField(max_length=100, blank=True, null=True)
+    modelo = models.CharField(max_length=100, blank=True, null=True)
+    quantidade = models.PositiveIntegerField(blank=True, null=True)
+    potencia = models.DecimalField(
+        max_digits=20,
+        decimal_places=10,
+        blank=True,
+        null=True,
+        verbose_name="Potência de cada módulo",
+    )
+    unidade_de_medida = models.CharField(
+        max_length=100,
+        choices=WATS_CHOICES,
+        default="wats",
+    )
+    # Vínculo temporário para backfill idempotente e reconciliação; remover na fase Contract
+    origem_material = models.OneToOneField(
+        ListaDeMateriais,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='modulo_migrado',
+    )
+
+    class Meta:
+        ordering = ['id']
+        verbose_name = "Módulo do Projeto"
+        verbose_name_plural = "Módulos dos Projetos"
+
+
+class ProjetoInversor(BaseModel):
+    project = models.ForeignKey(
+        ClientProject,
+        on_delete=models.CASCADE,
+        related_name='inversores',
+    )
+
+    marca = models.CharField(max_length=100, blank=True, null=True)
+    modelo = models.CharField(max_length=100, blank=True, null=True)
+    quantidade = models.PositiveIntegerField(blank=True, null=True)
+    potencia = models.DecimalField(
+        max_digits=20,
+        decimal_places=10,
+        blank=True,
+        null=True,
+        verbose_name="Potência do inversor",
+    )
+    unidade_de_medida = models.CharField(
+        max_length=100,
+        choices=WATS_CHOICES,
+        default="kw",
+    )
+    tensao_nominal = models.CharField(max_length=10, blank=True, null=True)
+    disjuntor = models.FloatField(blank=True, null=True)
+    fase = models.CharField(
+        max_length=10,
+        choices=FaseInversor.choices,
+        blank=True,
+        null=True,
+        verbose_name="Fase do inversor",
+    )
+    # Vínculo temporário para backfill idempotente e reconciliação; remover na fase Contract
+    origem_material = models.OneToOneField(
+        ListaDeMateriais,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='inversor_migrado',
+    )
+
+    class Meta:
+        ordering = ['id']
+        verbose_name = "Inversor do Projeto"
+        verbose_name_plural = "Inversores dos Projetos"
