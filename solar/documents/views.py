@@ -33,6 +33,7 @@ from solar.users.models import User
 
 from .models import (
     ClientProject, 
+    EnergisaProject,
     ProjectDocument, 
     ListaDeMateriais, 
     ConsumerUnit, 
@@ -68,6 +69,11 @@ from solar.notifications.services import (
     notify_new_project_created,
     notify_client_document_uploaded,
     notify_automatic_inspection,
+)
+
+from solar.users.permissions import (
+    IsStaffOrReadOnlyProtocol, 
+    IsAppAdmin,
 )
 
 User = get_user_model()
@@ -213,7 +219,7 @@ class ProjectExportExcelView(APIView):
 class ProjectProtocolViewSet(viewsets.ModelViewSet):
     queryset = ProjectProtocol.objects.all()
     serializer_class = ProjectProtocolSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsStaffOrReadOnlyProtocol]
 
     def get_queryset(self):
         user = self.request.user
@@ -232,47 +238,40 @@ class ProjectProtocolViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         instance.delete()
 
-    def _check_staff_permission(self):
-        user = self.request.user
-        if not (user.is_superuser or getattr(user, 'is_admin', False) or getattr(user, 'is_tecnico', False)):
-            raise PermissionDenied("Apenas a equipe técnica pode gerenciar protocolos globais.")
-
 class ProjectSpecificProtocolViewSet(viewsets.ModelViewSet):
     serializer_class = ProjectProtocolSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsStaffOrReadOnlyProtocol]
 
-    def get_queryset(self):
+    def _get_project_for_user(self, project_pk):
         user = self.request.user
-        project_pk = self.kwargs.get('project_pk')
-        queryset = ProjectProtocol.objects.filter(project_id=project_pk)
-        
-        if not (user.is_superuser or getattr(user, 'is_admin', False) or getattr(user, 'is_tecnico', False)):
-            queryset = queryset.filter(project__created_by=user)
-            
-        return queryset.order_by('-id')
+        if user.is_superuser or getattr(user, 'is_admin', False) or getattr(user, 'is_tecnico', False):
+            return get_object_or_404(ClientProject, pk=project_pk)
+        return get_object_or_404(ClientProject, pk=project_pk, created_by=user)
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         serializer = self.get_serializer(queryset, many=True)
-        
+
         project_pk = self.kwargs.get('project_pk')
-        project = get_object_or_404(ClientProject, pk=project_pk)
-        
+        project = self._get_project_for_user(project_pk)
+
         status_metadata = self._calcular_status_atual_e_proximo(project)
-        
         return Response({
             'status_atual': status_metadata['atual'],
             'proximo_status': status_metadata['proximo'],
-            'protocols': serializer.data
+            'protocols': serializer.data,
         })
 
     def perform_create(self, serializer):
         project_pk = self.kwargs.get('project_pk')
-        protocolo = serializer.save(project_id=project_pk)
+        project = get_object_or_404(ClientProject, pk=project_pk)
+        protocolo = serializer.save(project=project)
         notify_protocol_updated(protocolo.project, protocolo.numero_protocolo, protocolo.data_limite)
 
     def perform_update(self, serializer):
-        protocolo = serializer.save()
+        project_pk = self.kwargs.get('project_pk')
+        project = get_object_or_404(ClientProject, pk=project_pk)
+        protocolo = serializer.save(project=project)
         notify_protocol_updated(protocolo.project, protocolo.numero_protocolo, protocolo.data_limite)
 
     def _calcular_status_atual_e_proximo(self, project):
@@ -359,7 +358,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 
     filter_backends = [DjangoFilterBackend]
     filterset_class = ClientProjectFilter
-    pagination_class = ProjectPagination  # Desabilita paginação global; cada view pode definir a sua própria
+    pagination_class = ProjectPagination
 
     def get_object(self):
         """
@@ -449,14 +448,21 @@ class ProjectViewSet(viewsets.ModelViewSet):
          self._check_update_permission()
          return super().partial_update(request, *args, **kwargs)
 
-
     def perform_update(self, serializer):
         with transaction.atomic():
             locked_instance = ClientProject.objects.select_for_update().get(
                 pk=serializer.instance.pk
             )
             old_status = locked_instance.status
-            serializer.instance = locked_instance
+
+            if isinstance(serializer, EnergisaProjectSerializer):
+                # Sem linha filha, mantém o pai para que a promoção Coelba -> Energisa aconteça
+                serializer.instance = (
+                    EnergisaProject.objects.filter(pk=locked_instance.pk).first()
+                    or locked_instance
+                )
+            else:
+                serializer.instance = locked_instance
 
             updated_instance = serializer.save()
             new_status = updated_instance.status

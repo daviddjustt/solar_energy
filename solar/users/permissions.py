@@ -20,6 +20,20 @@ class IsAppAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
         return _is_admin(request.user)
 
+class IsStaffOrReadOnlyProtocol(permissions.BasePermission):
+    message = "Apenas Administradores e Técnicos podem gerenciar protocolos."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated):
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        return bool(
+            user.is_superuser
+            or getattr(user, 'is_admin', False)
+            or getattr(user, 'is_tecnico', False)
+        )
 
 class CanReadOrEditOwnUser(permissions.BasePermission):
     """

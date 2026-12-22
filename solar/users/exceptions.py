@@ -3,6 +3,10 @@ from rest_framework.views import exception_handler
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.exceptions import Throttled, ValidationError
+from django.core.exceptions import ValidationError as DjangoValidationError
+
+
+logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
@@ -12,6 +16,10 @@ def custom_exception_handler(exc, context):
     Formata respostas de erro de forma consistente
     """
     
+    if isinstance(exc, DjangoValidationError):
+        detail = exc.message_dict if hasattr(exc, 'error_dict') else exc.messages
+        exc = ValidationError(detail=detail)
+
     # Chamar o exception handler padrão do DRF
     response = exception_handler(exc, context)
     

@@ -151,15 +151,37 @@ class ClientProject(models.Model):
 
     def clean(self):
         super().clean()
-        if not (-90 <= self.latGraus <= 90): raise ValidationError({'latGraus': 'Entre -90 e 90.'})
-        if not (0 <= self.latMin <= 59): raise ValidationError({'latMin': 'Entre 0 e 59.'})
-        if not (0 <= self.latSeg <= 59): raise ValidationError({'latSeg': 'Entre 0 e 59.'})
-        if not (-180 <= self.longGraus <= 180): raise ValidationError({'longGraus': 'Entre -180 e 180.'})
-        if not (0 <= self.longMin <= 59): raise ValidationError({'longMin': 'Entre 0 e 59.'})
-        if not (0 <= self.longSeg <= 59): raise ValidationError({'longSeg': 'Entre 0 e 59.'})
+        errors = {}
+
+        if self.latGraus is not None and not (-90 <= self.latGraus <= 90):
+            errors['latGraus'] = 'Entre -90 e 90.'
+        if self.latMin is not None and not (0 <= self.latMin <= 59):
+            errors['latMin'] = 'Entre 0 e 59.'
+        if self.latSeg is not None and not (0 <= self.latSeg < 60):
+            errors['latSeg'] = 'Deve ser maior ou igual a 0 e menor que 60.'
+
+        if self.longGraus is not None and not (-180 <= self.longGraus <= 180):
+            errors['longGraus'] = 'Entre -180 e 180.'
+        if self.longMin is not None and not (0 <= self.longMin <= 59):
+            errors['longMin'] = 'Entre 0 e 59.'
+        if self.longSeg is not None and not (0 <= self.longSeg < 60):
+            errors['longSeg'] = 'Deve ser maior ou igual a 0 e menor que 60.'
+
+        if errors:
+            raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        self.full_clean()
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None:
+            updated = set(update_fields)
+            exclude = [
+                f.name
+                for f in self._meta.concrete_fields
+                if f.name not in updated and f.attname not in updated
+            ]
+            self.full_clean(exclude=exclude)
+        else:
+            self.full_clean()
         super().save(*args, **kwargs)
 
     class Meta:
