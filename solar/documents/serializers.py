@@ -7,8 +7,18 @@ from drf_spectacular.types import OpenApiTypes
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.db import transaction, connection
-
-from .models import ClientProject, ConsumerUnit, ProjectDocument, ListaDeMateriais, ProjectStatusHistory, ProjectProtocol, EnergisaProject
+from django.conf import settings
+from .models import (
+    ClientProject, 
+    ConsumerUnit, 
+    ProjectDocument, 
+    ListaDeMateriais, 
+    ProjectStatusHistory, 
+    ProjectProtocol, 
+    EnergisaProject,
+    AndamentoDoProjeto,
+    StringFotovoltaica,
+)
 from .utils import VOLTAGEM_MAP, VOLTAGEM_CHOICES
 from solar.files.utils import DOCUMENT_TYPE_CHOICES
 
@@ -45,6 +55,19 @@ class VoltageField(serializers.CharField):
 
         raise serializers.ValidationError(f"Voltagem inválida. Aceitos: {', '.join(VOLTAGEM_MAP.keys())}")
 
+class StringFotovoltaicaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StringFotovoltaica
+        fields = [
+            'id',
+            'project',
+            'quantidade_modulos',
+            'fabricante',
+            'modelo',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'project', 'created_at', 'updated_at']
 
 # =========================================================================
 # 2. SERIALIZERS DE APOIO (Listas, Documentos, etc.)
@@ -78,6 +101,35 @@ class ListaDeMateriaisSerializer(serializers.ModelSerializer):
         model = ListaDeMateriais
         fields = "__all__"
         read_only_fields = ['project']
+
+    def validate(self, data):
+        instance = self.instance
+        tipo_anterior = instance.tipo if instance else None
+        tipo_efetivo = data.get('tipo') if 'tipo' in data else tipo_anterior
+        eh_inversor = 'inversor' in (tipo_efetivo or '').lower()
+
+        if not eh_inversor:
+            data['fase'] = None
+            return data
+
+        if 'fase' in data and data['fase'] == '':
+            data['fase'] = None
+
+        if getattr(settings, 'EXIGIR_FASE_INVERSOR', False):
+            era_inversor = 'inversor' in (tipo_anterior or '').lower()
+            criando = instance is None
+            fase_no_payload = 'fase' in data
+            mudou_para_inversor = (not era_inversor) and eh_inversor
+            fase_efetiva = (
+                data.get('fase') if fase_no_payload else (instance.fase if instance else None)
+            )
+
+            if (criando or fase_no_payload or mudou_para_inversor) and not fase_efetiva:
+                raise serializers.ValidationError(
+                    {'fase': 'Informe a fase do inversor (monofasico, bifasico ou trifasico).'}
+                )
+
+        return data
 
 class AbstractDocumentUploadSerializer(serializers.ModelSerializer):
     """
@@ -184,10 +236,14 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
     voltagem = VoltageField()
     voltagem_label = serializers.SerializerMethodField()
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
-    
+
     documents = DocumentUploadSerializer(many=True, read_only=True)
     lista_materiais = ListaDeMateriaisSerializer(source='material_lists', many=True, read_only=True)
     consumer_units = ConsumerUnitSerializer(many=True, read_only=True)
+
+    strings = StringFotovoltaicaSerializer(many=True, read_only=True)
+    strings_pendentes = serializers.BooleanField(read_only=True)
+    strings_resumo = serializers.SerializerMethodField()
 
     class Meta:
         abstract = True
@@ -195,6 +251,25 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
     @extend_schema_field(OpenApiTypes.STR)
     def get_voltagem_label(self, obj):
         return obj.voltagem
+
+    @extend_schema_field(OpenApiTypes.OBJECT)
+    def get_strings_resumo(self, obj):
+        strings = list(obj.strings.all())
+        total_strings = len(strings)
+        total_modulos_strings = sum(s.quantidade_modulos for s in strings)
+
+        total_modulos_lista = 0
+        for item in obj.material_lists.all():
+            tipo = (item.tipo or '').lower()
+            if 'modulo' in tipo or 'módulo' in tipo:
+                total_modulos_lista += int(item.quantidade or 0)
+
+        return {
+            'total_strings': total_strings,
+            'total_modulos_strings': total_modulos_strings,
+            'total_modulos_lista': total_modulos_lista,
+            'confere': total_strings > 0 and total_modulos_strings == total_modulos_lista,
+        }
 
     def get_fields(self):
         fields = super().get_fields()
@@ -212,6 +287,22 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
     def validate(self, data):
         self.validate_coordinates(data)
         self.validate_cpf_cnpj(data)
+
+        novo = data.get('status')
+        if (
+            self.instance
+            and novo
+            and novo != self.instance.status
+            and novo not in (
+                AndamentoDoProjeto.ANALISE_DE_DOCUMENTOS.value,
+                AndamentoDoProjeto.REPROVADO.value,
+            )
+            and self.instance.strings_pendentes
+        ):
+            raise serializers.ValidationError(
+                {'status': 'Cadastre ao menos uma string antes de avançar o projeto.'}
+            )
+
         return data
 
     def to_internal_value(self, data):
@@ -225,7 +316,7 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
             data = data.copy()
 
         # Normaliza campos de coordenadas (substitui vírgula por ponto e converte)
-        coord_fields_decimal = ['latSeg','longSeg']
+        coord_fields_decimal = ['latSeg', 'longSeg']
         coord_fields_int = ['latMin', 'latGraus', 'longMin', 'longGraus']
 
         for field in coord_fields_decimal:
@@ -270,7 +361,7 @@ class AbstractProjectSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'documento': 'CPF inválido (000.000.000-00).'})
             if doc_type == 'PJ' and not re.match(r'^\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}$', doc_val):
                 raise serializers.ValidationError({'documento': 'CNPJ inválido (00.000.000/0000-00).'})
-
+            
 class CoelbaProjectSerializer(AbstractProjectSerializer):
     """
     Serializer exclusivo para projetos da Coelba.
@@ -378,6 +469,12 @@ class ProjectListSerializer(AbstractProjectSerializer):
         fields = "__all__"
         read_only_fields = ('created_by', 'created_at', 'updated_at')
 
+    def get_fields(self):
+        fields = super().get_fields()
+        fields.pop('strings', None)
+        fields.pop('strings_resumo', None)
+        return fields
+    
     @extend_schema_field(OpenApiTypes.STR)
     def get_tipoDocumento_label(self, obj):
         return "Pessoa Física" if obj.tipoDocumento == 'PF' else "Pessoa Jurídica"
