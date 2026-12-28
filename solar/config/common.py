@@ -397,6 +397,10 @@ class Common(Configuration):
             },
         },
     }
+    
+    # Fase 1: False (permite criar inversores sem informar fase).
+    # Fase 3 (após deploy do frontend): alterar para True.
+    EXIGIR_FASE_INVERSOR = False
 
 
 # Configuração para desenvolvimento
