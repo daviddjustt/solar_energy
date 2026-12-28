@@ -40,6 +40,7 @@ from .models import (
     ProjectStatusHistory,
     ProjectProtocol,
     AndamentoDoProjeto,
+    StringFotovoltaica,
 )
 
 from .utils import (
@@ -56,6 +57,7 @@ from .serializers import (
     ProjectProtocolSerializer,
     CoelbaProjectSerializer,
     EnergisaProjectSerializer,
+    StringFotovoltaicaSerializer,
 )
 
 from solar.notifications.services import (
@@ -80,6 +82,31 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 STATUS_TODOS = 'todos'
+STATUS_LIVRES_SEM_STRINGS = (
+    AndamentoDoProjeto.ANALISE_DE_DOCUMENTOS.value,
+    AndamentoDoProjeto.REPROVADO.value,
+)
+
+
+def _eh_admin(user):
+    return bool(user.is_superuser or getattr(user, 'is_admin', False))
+
+
+def _eh_staff_projeto(user):
+    return bool(_eh_admin(user) or getattr(user, 'is_tecnico', False))
+
+
+def _pode_escrever_strings(user, project):
+    return _eh_staff_projeto(user) or (
+        project.created_by_id == user.pk
+        and project.status == AndamentoDoProjeto.ANALISE_DE_DOCUMENTOS.value
+    )
+
+
+def _obter_projeto_visivel(user, project_pk):
+    if _eh_staff_projeto(user):
+        return get_object_or_404(ClientProject, pk=project_pk)
+    return get_object_or_404(ClientProject, pk=project_pk, created_by=user)
 
 class ProjectPagination(PageNumberPagination):
     page_size = 10
@@ -360,7 +387,10 @@ class ClientProjectFilter(django_filters.FilterSet):
 
 class ProjectViewSet(viewsets.ModelViewSet):
     queryset = ClientProject.objects.select_related('energisaproject', 'created_by').prefetch_related(
-        'documents', 'material_lists', 'consumer_units'
+        'documents', 
+        'material_lists', 
+        'consumer_units', 
+        'strings',
     ).all().order_by('-created_at')
 
     filter_backends = [DjangoFilterBackend]
@@ -470,6 +500,21 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 )
             else:
                 serializer.instance = locked_instance
+
+            locked_project = ClientProject.objects.select_for_update().get(pk=serializer.instance.pk)
+            old_status = locked_project.status
+            novo_status = serializer.validated_data.get('status')
+
+            if (
+                novo_status
+                and novo_status != old_status
+                and novo_status not in STATUS_LIVRES_SEM_STRINGS
+                and locked_project.exige_strings
+                and not locked_project.strings.exists()
+            ):
+                raise ValidationError(
+                    {'status': 'Cadastre ao menos uma string antes de avançar o projeto.'}
+                )
 
             updated_instance = serializer.save()
             new_status = updated_instance.status
@@ -886,3 +931,86 @@ class ListaDeMateriasDetailView(generics.RetrieveUpdateDestroyAPIView):
             return ListaDeMateriais.objects.none()
             
         return ListaDeMateriais.objects.filter(project_id=project_pk)
+
+class StringFotovoltaicaListView(generics.ListCreateAPIView):
+    serializer_class = StringFotovoltaicaSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    pagination_class = None
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return StringFotovoltaica.objects.none()
+        project = _obter_projeto_visivel(self.request.user, self.kwargs.get('project_pk'))
+        return StringFotovoltaica.objects.filter(project=project).order_by('id')
+
+    def create(self, request, *args, **kwargs):
+        project = _obter_projeto_visivel(request.user, self.kwargs.get('project_pk'))
+        if not _pode_escrever_strings(request.user, project):
+            raise PermissionDenied("Sem permissão para cadastrar strings neste projeto.")
+
+        is_many = isinstance(request.data, list)
+        serializer = self.get_serializer(data=request.data, many=is_many)
+        serializer.is_valid(raise_exception=True)
+
+        with transaction.atomic():
+            locked_project = ClientProject.objects.select_for_update().get(pk=project.pk)
+            if not _pode_escrever_strings(request.user, locked_project):
+                raise PermissionDenied("Sem permissão para cadastrar strings neste projeto.")
+            serializer.save(project=locked_project)
+
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+
+class StringFotovoltaicaDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = StringFotovoltaicaSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return StringFotovoltaica.objects.none()
+        project = _obter_projeto_visivel(self.request.user, self.kwargs.get('project_pk'))
+        return StringFotovoltaica.objects.filter(project=project).order_by('id')
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        if not _pode_escrever_strings(request.user, instance.project):
+            raise PermissionDenied("Sem permissão para editar strings neste projeto.")
+
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
+
+    def destroy(self, request, *args, **kwargs):
+        with transaction.atomic():
+            project = _obter_projeto_visivel(request.user, self.kwargs.get('project_pk'))
+            locked_project = ClientProject.objects.select_for_update().get(pk=project.pk)
+
+            pode_excluir = _eh_admin(request.user) or (
+                locked_project.created_by_id == request.user.pk
+                and locked_project.status == AndamentoDoProjeto.ANALISE_DE_DOCUMENTOS.value
+            )
+            if not pode_excluir:
+                raise PermissionDenied("Sem permissão para excluir strings neste projeto.")
+
+            instance = get_object_or_404(
+                StringFotovoltaica,
+                pk=self.kwargs.get('pk'),
+                project=locked_project,
+            )
+
+            if (
+                locked_project.exige_strings
+                and locked_project.status not in STATUS_LIVRES_SEM_STRINGS
+                and locked_project.strings.count() <= 1
+            ):
+                return Response(
+                    {"detail": "Não é possível remover a última string de um projeto já em andamento."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            instance.delete()
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
