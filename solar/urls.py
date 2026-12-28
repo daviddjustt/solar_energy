@@ -36,7 +36,9 @@ from solar.documents.views import (
     SolicitarVistoriaView,
     ProjectProtocolViewSet,
     ProjectSpecificProtocolViewSet,
-    ListaDeMateriasDetailView
+    ListaDeMateriasDetailView,
+    StringFotovoltaicaListView,
+    StringFotovoltaicaDetailView,
 )
 
 # --- Apps: Files ---
@@ -122,6 +124,18 @@ urlpatterns = [
     # 2. Material Lists
     path('api/v1/projects/<int:project_pk>/lista_materiais/', ListaDeMateriasListView.as_view(), name='project-material_list-list-create'),
     path('api/v1/projects/<int:project_pk>/lista_materiais/<int:pk>/', ListaDeMateriasDetailView.as_view(), name='project-material_list-detail'),
+
+    # 2.1 Strings Fotovoltaicas
+    path(
+        'projects/<int:project_pk>/strings/',
+        StringFotovoltaicaListView.as_view(),
+        name='project-strings-list',
+    ),
+    path(
+        'projects/<int:project_pk>/strings/<int:pk>/',
+        StringFotovoltaicaDetailView.as_view(),
+        name='project-strings-detail',
+    ),
     
     # 3. Project Documents (CRUD)
     path('api/v1/projects/<int:project_pk>/documents/', ProjectDocumentListView.as_view({'get': 'list', 'post': 'create'}), name='project-document-list-create'),
