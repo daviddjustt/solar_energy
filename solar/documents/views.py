@@ -248,14 +248,21 @@ class ProjectSpecificProtocolViewSet(viewsets.ModelViewSet):
             return get_object_or_404(ClientProject, pk=project_pk)
         return get_object_or_404(ClientProject, pk=project_pk, created_by=user)
 
+    def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return ProjectProtocol.objects.none()
+        project = self._get_project_for_user(self.kwargs.get('project_pk'))
+        return ProjectProtocol.objects.filter(project=project).order_by('-id')
+
     def list(self, request, *args, **kwargs):
-        queryset = self.filter_queryset(self.get_queryset())
+        project = self._get_project_for_user(self.kwargs.get('project_pk'))
+        queryset = self.filter_queryset(
+            ProjectProtocol.objects.filter(project=project).order_by('-id')
+        )
         serializer = self.get_serializer(queryset, many=True)
 
-        project_pk = self.kwargs.get('project_pk')
-        project = self._get_project_for_user(project_pk)
-
         status_metadata = self._calcular_status_atual_e_proximo(project)
+
         return Response({
             'status_atual': status_metadata['atual'],
             'proximo_status': status_metadata['proximo'],
