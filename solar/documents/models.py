@@ -1,5 +1,5 @@
 from django.db import models
-from django.core.validators import RegexValidator, FileExtensionValidator
+from django.core.validators import RegexValidator, FileExtensionValidator, MinValueValidator
 from django.core.exceptions import ValidationError
 from decimal import Decimal
 import os
@@ -34,6 +34,7 @@ class AndamentoDoProjeto(models.TextChoices):
 
 class ClientProject(models.Model):
     codigoCliente = models.CharField(max_length=50, verbose_name="Código único do cliente")
+    exige_strings = models.BooleanField(default=False, editable=False)
     created_by = models.ForeignKey(
         'users.User', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='created_projects', verbose_name='Criado por'
@@ -93,6 +94,15 @@ class ClientProject(models.Model):
             return self.created_by.cnpj_or_cpf_do_cliente
         return None
 
+    @property
+    def strings_pendentes(self):
+        if not self.exige_strings:
+            return False
+        cache = getattr(self, '_prefetched_objects_cache', None)
+        if cache is not None and 'strings' in cache:
+            return len(cache['strings']) == 0
+        return not self.strings.exists()
+    
     @property
     def documento_tipo(self):
         return 'CPF' if self.tipoDocumento == 'PF' else 'PJ'
@@ -287,6 +297,11 @@ class ConsumerUnit(models.Model):
     def __str__(self):
         return f"UC {self.codigoCliente} - Projeto: {self.project.codigoCliente} (Prioridade: {self.priority_level})"
 
+class FaseInversor(models.TextChoices):
+    MONOFASICO = 'monofasico', 'Monofásico'
+    BIFASICO = 'bifasico', 'Bifásico'
+    TRIFASICO = 'trifasico', 'Trifásico'
+
 class ListaDeMateriais(models.Model):
     project = models.ForeignKey(ClientProject, on_delete=models.CASCADE, related_name='material_lists', null=True, blank=True)
     tipo = models.CharField(verbose_name="Tipo do Inversor ou Módulo", max_length=50, blank=True, null=True)
@@ -302,6 +317,40 @@ class ListaDeMateriais(models.Model):
     # 🟢 NOVOS CAMPOS OPCIONAIS (Tipo Float)
     tensao_nominal = models.CharField(verbose_name="Tensão Nominal (V)", max_length=10, blank=True, null=True)
     disjuntor = models.FloatField(verbose_name="Disjuntor (A)", blank=True, null=True)
+    fase = models.CharField(
+        verbose_name="Fase do inversor",
+        max_length=10,
+        choices=FaseInversor.choices,
+        blank=True,
+        null=True,
+    )
+
+    @property
+    def is_inversor(self):
+        return 'inversor' in (self.tipo or '').lower()
+
+class StringFotovoltaica(models.Model):
+    project = models.ForeignKey(
+        ClientProject,
+        on_delete=models.CASCADE,
+        related_name='strings',
+    )
+    quantidade_modulos = models.PositiveSmallIntegerField(
+        verbose_name="Módulos na string",
+        validators=[MinValueValidator(1)],
+    )
+    fabricante = models.CharField(max_length=100)
+    modelo = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['id']
+        verbose_name = "String fotovoltaica"
+        verbose_name_plural = "Strings fotovoltaicas"
+
+    def __str__(self):
+        return f"String #{self.pk} - {self.quantidade_modulos}x {self.fabricante} {self.modelo}"
     
 class ProjectProtocol(models.Model):
     project = models.ForeignKey(
